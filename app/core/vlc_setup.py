@@ -5,6 +5,7 @@
 """
 
 import os
+import subprocess
 
 from .resources import app_root
 
@@ -23,6 +24,41 @@ def _locate_vlc():
         if os.path.exists(os.path.join(folder, "libvlc.dll")):
             return folder
     return None
+
+
+def ensure_plugins_cache():
+    """插件缓存与插件文件对不上时重建。
+
+    libvlc 只在缓存有效时按需加载插件；缓存一旦失效，每次启动都要把
+    365 个插件全部加载一遍（实测十几秒），而且 libvlc 自己不会补写缓存。
+    打包与安装过程会刷新插件 DLL 的修改时间，使随包的 plugins.dat 失效，
+    所以启动时检查一次时间戳，失效就重建（重建本身也要十几秒，放在后台线程）。
+    """
+    vlc_dir = _locate_vlc()
+    if not vlc_dir:
+        return
+    plugins = os.path.join(vlc_dir, "plugins")
+    cache = os.path.join(plugins, "plugins.dat")
+    gen = os.path.join(vlc_dir, "vlc-cache-gen.exe")
+    if not (os.path.isdir(plugins) and os.path.exists(gen)):
+        return
+    try:
+        cache_time = os.path.getmtime(cache) if os.path.exists(cache) else 0.0
+        newest = 0.0
+        for root, _dirs, files in os.walk(plugins):
+            for name in files:
+                if name.lower().endswith(".dll"):
+                    newest = max(newest,
+                                 os.path.getmtime(os.path.join(root, name)))
+    except OSError:
+        return
+    if newest <= cache_time:
+        return
+    try:
+        subprocess.run([gen, plugins], timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        pass
 
 
 def setup_vlc_env():

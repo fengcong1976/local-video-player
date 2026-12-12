@@ -30,6 +30,7 @@ from ..core.audio_device import DefaultAudioDevice
 from ..core.resources import icon_path
 from ..core.subtitles import build_variant, detect_variants
 from ..core.utils import scan_videos, find_subtitles, format_time
+from ..core.vlc_setup import ensure_plugins_cache
 from ..version import VERSION
 from .player_widgets import VideoWidget, PlaylistWidget
 from .vlc_mouse import VlcMouseHook, is_point_in_window_tree
@@ -52,6 +53,7 @@ DRAG_STYLE = ("color:#5a9bff; font-size:18px; font-weight:bold;"
 class PlayerWindow(QMainWindow):
     # VLC 事件回调发生在 VLC 自己的线程，必须经信号排队回主线程
     media_ended = Signal()
+    engine_ready = Signal(str)
     scan_done = Signal(int, object)
     video_clicked = Signal()
     video_wheeled = Signal(int)
@@ -106,6 +108,7 @@ class PlayerWindow(QMainWindow):
 
         # VLC 线程 -> 主线程
         self.media_ended.connect(self._on_media_ended)
+        self.engine_ready.connect(self._on_engine_ready)
         self.scan_done.connect(self._on_scan_done)
 
         # 视频区鼠标操作：VLC 自建子窗口会吞掉鼠标事件，用全局鼠标钩子检测
@@ -208,41 +211,92 @@ class PlayerWindow(QMainWindow):
 
     # ------------------------------------------------------------------ VLC
     def init_engine(self):
-        """窗口显示后初始化 VLC 内核；重复调用无副作用。"""
+        """窗口显示后初始化 VLC 内核；重复调用无副作用。
+
+        libvlc 创建时要逐个校验插件目录，首次启动（杀软还没缓存这些文件时）
+        可能耗时十几秒。放到后台线程做，窗口保持可交互，就绪后再开播。
+        """
         if self._engine_started:
             return
         self._engine_started = True
-        self._init_vlc()
-        if self._vlc_ok:
+        self._show_hint("正在加载播放内核…", HINT_STYLE)
+        threading.Thread(target=self._build_engine, daemon=True).start()
+
+    def _vlc_args(self):
+        args = [
+            "--no-video-title-show",   # 不显示文件名浮层
+            "--no-osd",                 # 关闭屏显
+            "--no-sub-autodetect-file", # 字幕统一由程序挂载，避免重复轨道
+            "--quiet",
+        ]
+        if self._sub_font:
+            args.append(f"--freetype-font={self._sub_font}")
+        # 半透明底色 + 关闭阴影，避免小字描边出现重影
+        args.extend(["--freetype-outline-thickness=0",
+                     "--freetype-shadow-opacity=0",
+                     "--freetype-background-opacity=140",
+                     "--freetype-background-color=0x000000"])
+        return args
+
+    def _create_vlc(self):
+        self.instance = vlc.Instance(self._vlc_args())
+        if not self.instance:
+            raise RuntimeError("无法创建 VLC 实例")
+        self.player = self.instance.media_player_new()
+        em = self.player.event_manager()
+        em.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_end_reached)
+
+    def _build_engine(self):
+        """后台线程：创建 VLC 内核，完成后通知主线程。"""
+        err = ""
+        try:
+            ensure_plugins_cache()
+            self._create_vlc()
+        except Exception as exc:  # pragma: no cover
+            err = str(exc)
+        try:
+            self.engine_ready.emit(err)
+        except RuntimeError:
+            pass  # 窗口已销毁
+
+    def _on_engine_ready(self, err):
+        if self._closing:
+            self._release_engine()
+            return
+        if err:
+            self._release_engine()
+            self._show_hint(HINT_TEXT, HINT_STYLE)
+            QMessageBox.critical(
+                self, "播放内核错误",
+                f"VLC 播放内核加载失败：\n{err}\n\n请确认程序目录下的 vendor/vlc 完整。",
+            )
+            return
+        self._vlc_ok = True
+        try:
+            self.player.audio_set_volume(self.volume.value())
+            self.player.audio_set_mute(self._muted)
+        except Exception:
+            pass
+        self._reset_hint()
+        # 内核就绪前用户已经选好视频：立即开始播放
+        if 0 <= self.current_index < len(self.playlist):
+            self.load_file(self.playlist[self.current_index], auto_play=True)
+
+    def _release_engine(self):
+        for obj in (self.player, self.instance):
             try:
-                self.player.audio_set_volume(self.volume.value())
-                self.player.audio_set_mute(self._muted)
+                if obj:
+                    obj.release()
             except Exception:
                 pass
+        self.player = None
+        self.instance = None
 
     def _init_vlc(self):
+        """同步创建内核（切换字幕字体、音频设备后重建时使用）。"""
         try:
-            args = [
-                "--no-video-title-show",   # 不显示文件名浮层
-                "--no-osd",                 # 关闭屏显
-                "--no-sub-autodetect-file", # 字幕统一由程序挂载，避免重复轨道
-                "--quiet",
-            ]
-            if self._sub_font:
-                args.append(f"--freetype-font={self._sub_font}")
-            # 半透明底色 + 关闭阴影，避免小字描边出现重影
-            args.extend(["--freetype-outline-thickness=0",
-                         "--freetype-shadow-opacity=0",
-                         "--freetype-background-opacity=140",
-                         "--freetype-background-color=0x000000"])
-            self.instance = vlc.Instance(args)
-            if not self.instance:
-                raise RuntimeError("无法创建 VLC 实例")
-            self.player = self.instance.media_player_new()
+            self._create_vlc()
             self._vlc_ok = True
-
-            em = self.player.event_manager()
-            em.event_attach(vlc.EventType.MediaPlayerEndReached, self._on_end_reached)
         except Exception as exc:  # pragma: no cover
             self._vlc_ok = False
             QTimer.singleShot(0, lambda: QMessageBox.critical(

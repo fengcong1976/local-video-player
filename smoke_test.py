@@ -4,6 +4,7 @@
 import os
 import sys
 import tempfile
+import time
 
 from app.core.vlc_setup import setup_vlc_env
 setup_vlc_env()
@@ -77,6 +78,12 @@ def main():
     from app.ui.main_window import PlayerWindow
     win = PlayerWindow()
     check("窗口创建", win is not None)
+    # 内核改为后台线程创建，这里等它就绪
+    win.init_engine()
+    deadline = time.time() + 30
+    while not win._vlc_ok and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
     check("VLC 内核就绪", win._vlc_ok is True)
 
     # 两个文件入列表并播放第一个

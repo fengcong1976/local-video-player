@@ -48,3 +48,16 @@ coll = COLLECT(
     upx_exclude=[],
     name="本地视频播放器",
 )
+
+# PyInstaller 复制插件时会刷新 DLL 的修改时间，随包的 plugins.dat 因此失效；
+# libvlc 缓存失效时每次启动都要重新加载 365 个插件（实测十几秒）。
+# 打完包后重建插件缓存，保证首次启动就走缓存。
+import os
+import subprocess
+
+_plugins = os.path.join(DISTPATH, coll.name, "_internal", "vendor", "vlc",
+                        "vlc-3.0.21", "plugins")
+_gen = os.path.join(os.path.dirname(_plugins), "vlc-cache-gen.exe")
+if os.path.isdir(_plugins) and os.path.exists(_gen):
+    subprocess.run([_gen, _plugins], check=False)
+

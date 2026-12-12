@@ -2,7 +2,7 @@
 ; 版本必须与 app/version.py 一致
 
 #define MyAppName "本地视频播放器"
-#define MyAppVersion "1.4.3"
+#define MyAppVersion "1.4.4"
 #define MyAppPublisher "深圳市创炫互动网络科技有限公司"
 #define MyAppURL "https://www.mrheedu.com"
 #define MyAppExeName "本地视频播放器.exe"
@@ -170,6 +170,8 @@ Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
+; 重建 VLC 插件缓存：安装后文件时间戳以安装为准，避免首次启动全量重扫插件
+Filename: "{app}\_internal\vendor\vlc\vlc-3.0.21\vlc-cache-gen.exe"; Parameters: """{app}\_internal\vendor\vlc\vlc-3.0.21\plugins"""; Flags: runhidden; StatusMsg: "正在优化播放内核…"
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
 [Code]

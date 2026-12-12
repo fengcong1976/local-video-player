@@ -32,7 +32,7 @@ def main():
 
     win = PlayerWindow()
     win.show()
-    # 窗口先出现，再初始化 VLC 内核：插件缓存缺失时也不会挡住启动。
+    # 窗口先出现，再在后台线程初始化 VLC 内核：首次加载插件耗时不拖住界面。
     if paths:
         win.init_engine()
         win.enqueue(paths, play=True)
