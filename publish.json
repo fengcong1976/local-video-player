@@ -2,17 +2,12 @@
   "app": {
     "slug": "local-video-player",
     "name": "本地视频播放器",
-    "description": "本地视频播放器是一款完全离线的 Windows 视频播放工具，内置 VLC 播放内核，无需另外安装 VLC 即可播放 MP4、MKV、AVI、MOV、WMV、FLV、WebM、RMVB、TS、VOB 等常见与冷门格式。支持自动加载同名字幕、内嵌字幕轨道切换与手动加载外部字幕；同一个字幕文件里含多种语言时，会自动按文字体系拆分成多条轨道，可随时切换只显示其中一种。可把视频文件或整个文件夹拖入窗口，文件夹递归扫描且不卡界面。提供播放列表、进度拖动、音量与静音、0.5×–2× 倍速、循环播放、沉浸式全屏和常用快捷键，适合日常观影与本地视频整理。 本应用已开源：https://gitee.com/FC1976/local-video-player（GPL-3.0）。",
+    "description": "本地视频播放器是一款完全离线的 Windows 视频播放工具，内置 VLC 播放内核，无需另外安装 VLC 即可播放 MP4、MKV、AVI、MOV、WMV、FLV、WebM、RMVB、TS、VOB 等常见与冷门格式。支持自动加载同名字幕、内嵌字幕轨道切换与手动加载外部字幕；同一个字幕文件里含多种语言时，会自动按文字体系拆分成多条轨道，可随时切换只显示其中一种。可把视频文件或整个文件夹拖入窗口，文件夹递归扫描且不卡界面。提供播放列表、进度拖动、音量与静音、0.5×–2× 倍速、循环播放、沉浸式全屏和常用快捷键，适合日常观影与本地视频整理。还支持一键把正在播放的视频投屏到智能电视（DLNA）：电视负责播放，电脑变成遥控器，投屏中换片、暂停都直接控制电视。 本应用已开源：https://gitee.com/FC1976/local-video-player（GPL-3.0）。",
     "category": "video",
     "platform": "windows",
     "store_id": "9NX01GC53WFQ",
     "store_url": "https://apps.microsoft.com/detail/9NX01GC53WFQ",
     "is_published": true,
-    "icon": "assets/auto/icon.png",
-    "screenshots": [
-      "assets/auto/shot-358c5a-1.png",
-      "assets/auto/shot-play-2.png"
-    ],
     "features": [
       "内置 VLC 3.0.21 播放内核，无需在系统中另行安装 VLC",
       "支持 MP4、MKV、AVI、MOV、WMV、FLV、WebM、RMVB、TS、VOB 等格式",
@@ -42,19 +37,25 @@
       "系统默认播放设备变化时自动切换音频输出，并从原进度继续",
       "全屏时自动隐藏菜单栏、控制栏和播放列表，画面铺满屏幕",
       "空格、方向键、N/P、F 等常用快捷键",
+      "一键投屏到智能电视（DLNA）：组播加全网段单播两路搜索，休眠中的电视也能被发现",
+      "投屏时电脑变遥控器：播放/暂停、上一个/下一个、切换信号源直接控制电视上的播放",
+      "投屏中在播放列表点选其他视频，直接换电视上播放的内容，无需断开重连",
+      "本地文件投屏经内置流服务（支持断点请求）提供，电视端一般可快进快退",
+      "电视端被遥控器停止或网络断开时，自动感知并切回电脑播放",
       "完全本地运行，不联网、无广告"
     ],
     "source_url": "https://gitee.com/FC1976/local-video-player",
     "license": "GPL-3.0"
   },
   "version": {
-    "version_number": "1.4.4",
+    "version_number": "1.5.0",
     "min_os_version": "Windows 10",
-    "release_notes": "1.4.3 → 1.4.4：修复启动慢的问题。重建内置 VLC 插件缓存，冷启动不再重复加载全部插件（原来每次启动要等十几秒），播放内核改为后台加载，窗口秒开。",
-    "installer": "installer_output/本地视频播放器-Setup-1.4.4.exe"
+    "release_notes": "1.4.4 → 1.5.0：新增「投屏到智能电视」功能。播放器控制栏新增「投屏」按钮，自动搜索同一局域网内的 DLNA 电视（组播与全网段单播两路搜索，休眠中的电视也能发现），一键把当前视频推到电视上播放；投屏时电脑变成遥控器，播放/暂停、上一个/下一个、切换信号源都直接控制电视，换片无需断开重连；本地文件通过内置流服务提供给电视，支持进度拖动；电视端被遥控器停止或断网时自动切回电脑播放。字幕、循环、倍速等原有功能全部保留。",
+    "installer": "installer_output/本地视频播放器-Setup-1.5.0.exe"
   },
   "guides": [
     "publish_guides/01-安装与首次使用.md",
-    "publish_guides/02-字幕与播放列表.md"
+    "publish_guides/02-字幕与播放列表.md",
+    "publish_guides/03-投屏到电视.md"
   ]
 }

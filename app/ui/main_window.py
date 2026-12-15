@@ -22,11 +22,12 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QSlider, QLabel, QFileDialog, QFontDialog, QMessageBox, QSplitter, QFrame,
-    QMenu, QToolTip,
+    QMenu, QToolTip, QListWidget, QDialog,
 )
 
 from .. import APP_NAME
 from ..core.audio_device import DefaultAudioDevice
+from ..core.cast import CastManager
 from ..core.resources import icon_path
 from ..core.subtitles import build_variant, detect_variants
 from ..core.utils import scan_videos, find_subtitles, format_time
@@ -94,6 +95,11 @@ class PlayerWindow(QMainWindow):
         self._last_video_click = 0.0
         self._click_had_file = False
         self._click_prev_playing = False
+        self._cast = CastManager()
+        self._cast_mode = False       # 当前正在投屏（本地播放暂停）
+        self._cast_device = None      # {"id","name"}
+        self._cast_devices = []
+        self._cast_dialog = None
 
         # VLC 内核在窗口显示后初始化（见 init_engine）：冷启动时 libvlc 扫描
         # 插件目录可能耗时数秒，不能挡在窗口出现之前。
@@ -110,6 +116,11 @@ class PlayerWindow(QMainWindow):
         self.media_ended.connect(self._on_media_ended)
         self.engine_ready.connect(self._on_engine_ready)
         self.scan_done.connect(self._on_scan_done)
+        # 投屏工作线程 -> 主线程
+        self._cast.devices_found.connect(self._on_cast_devices)
+        self._cast.cast_result.connect(self._on_cast_result)
+        self._cast.cast_state.connect(self._on_cast_state)
+        self._cast.cast_ended.connect(self._on_cast_ended)
 
         # 视频区鼠标操作：VLC 自建子窗口会吞掉鼠标事件，用全局鼠标钩子检测
         self._mouse_hook = VlcMouseHook(
@@ -339,6 +350,17 @@ class PlayerWindow(QMainWindow):
         self.video_widget.resized.connect(self._fit_hint)
         self._show_hint(HINT_TEXT, HINT_STYLE)
 
+        # 投屏状态遮罩（投屏时显示设备与状态，本地播放暂停）
+        self.cast_label = QLabel(self.video_widget)
+        self.cast_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cast_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.cast_label.setStyleSheet(
+            "color:#dfe3e8; font-size:15px; line-height:2.0; padding:18px 30px;"
+            "background:rgba(10,14,20,0.85); border-radius:12px;")
+        self.cast_label.hide()
+        self.video_widget.resized.connect(self._fit_cast_label)
+
         # 控制栏
         bar = QFrame()
         bar.setObjectName("controlBar")
@@ -379,6 +401,9 @@ class PlayerWindow(QMainWindow):
         self.btn_loop.setCheckable(True)
         self.btn_loop.setToolTip("循环播放（当前：关）")
         self.btn_loop.toggled.connect(self._set_loop)
+        self.btn_cast = self._make_button("投屏")
+        self.btn_cast.setToolTip("把当前视频投到电视（DLNA），投屏中点此停止")
+        self.btn_cast.clicked.connect(self._on_cast_button)
 
         ctrl.addWidget(self.btn_open)
         ctrl.addStretch(1)
@@ -387,6 +412,7 @@ class PlayerWindow(QMainWindow):
         ctrl.addWidget(self.btn_next)
         ctrl.addWidget(self.btn_stop)
         ctrl.addWidget(self.btn_loop)
+        ctrl.addWidget(self.btn_cast)
         ctrl.addStretch(1)
 
         ctrl.addWidget(QLabel("音量"))
@@ -739,6 +765,13 @@ class PlayerWindow(QMainWindow):
             return
         self._advancing = False
         self._clear_sub_variants(stop=True)
+        if self._cast_mode and self._cast_device:
+            # 投屏中切换节目：直接换电视上播放的流，本地保持暂停
+            self._cast_title = os.path.basename(path)
+            self.setWindowTitle(f"{os.path.basename(path)} — {APP_NAME}")
+            self._set_cast_status("正在切换节目…")
+            self._cast.connect_device(self._cast_device["id"], path, self._cast_title)
+            return
         self.player.set_media(self.instance.media_new(path))
         if self.video_widget.native_handle():
             self.player.set_hwnd(self.video_widget.native_handle())
@@ -791,6 +824,12 @@ class PlayerWindow(QMainWindow):
                 self._reset_hint()
 
     def toggle_play(self):
+        if self._cast_mode:
+            self._cast.control("pause" if self._cast_playing else "play")
+            self._cast_playing = not self._cast_playing
+            self.btn_play.setText("暂停" if self._cast_playing else "继续播放")
+            self._set_cast_status("已发送" + ("播放" if self._cast_playing else "暂停") + "指令")
+            return
         if not self._vlc_ok:
             return
         if self.current_index < 0:
@@ -805,9 +844,167 @@ class PlayerWindow(QMainWindow):
             self.btn_play.setText("暂停")
 
     def stop(self):
+        if self._cast_mode:
+            self.stop_casting()
+            return
         if self._vlc_ok:
             self.player.stop()
             self.btn_play.setText("播放")
+
+    # ------------------------------------------------------------ 投屏
+    def _fit_cast_label(self):
+        self.cast_label.setGeometry(self.video_widget.rect())
+
+    def _on_cast_button(self):
+        if self._cast_mode:
+            self.stop_casting()
+        else:
+            self.show_cast_dialog()
+
+    def show_cast_dialog(self):
+        if self._closing:
+            return
+        if self.current_index < 0 or not self.playlist:
+            QMessageBox.information(self, "投屏", "先打开一个视频，再进行投屏。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("投屏到电视")
+        dlg.setMinimumWidth(440)
+        lay = QVBoxLayout(dlg)
+        head = QLabel(f"正在投屏到：{self._cast_device['name']}"
+                      if self._cast_mode and self._cast_device else "把当前视频投到电视上播放")
+        head.setStyleSheet("font-size:14px; font-weight:bold;")
+        lay.addWidget(head)
+        hint = QLabel("正在搜索附近的电视…")
+        hint.setStyleSheet("color:#8a94a6;")
+        lay.addWidget(hint)
+        listw = QListWidget()
+        listw.setToolTip("双击设备直接连接")
+        lay.addWidget(listw, stretch=1)
+        status = QLabel("")
+        status.setStyleSheet("color:#d8dce2;")
+        lay.addWidget(status)
+        foot = QLabel("电脑和电视需在同一局域网，电视需开启「多屏互动 / DLNA」。\n"
+                      "电视播放的是视频文件本身，外挂字幕不会出现在电视上。")
+        foot.setStyleSheet("color:#6f7785; font-size:11px;")
+        lay.addWidget(foot)
+        row = QHBoxLayout()
+        btn_rescan = self._make_button("重新搜索")
+        btn_conn = self._make_button("连接投屏")
+        row.addStretch(1)
+        row.addWidget(btn_rescan)
+        row.addWidget(btn_conn)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        def fill(devices):
+            cur = listw.currentRow()
+            listw.clear()
+            for device in devices:
+                listw.addItem(f"📺  {device['name']}")
+            if 0 <= cur < listw.count():
+                listw.setCurrentRow(cur)
+            if devices:
+                hint.setText(f"找到 {len(devices)} 台可投屏设备")
+            else:
+                hint.setText("正在搜索附近的电视…（搜不到时检查电视的「多屏互动 / DLNA」开关）")
+
+        dlg._fill = fill
+        dlg._status = status
+        dlg._btn_conn = btn_conn
+        fill(self._cast_devices)
+        btn_rescan.clicked.connect(self._cast.start_discovery)
+
+        def do_connect():
+            row_index = listw.currentRow()
+            if row_index < 0 or row_index >= len(self._cast_devices):
+                status.setText("请先选择一台电视")
+                return
+            device = self._cast_devices[row_index]
+            btn_conn.setEnabled(False)
+            status.setText(f"正在连接 {device['name']} …")
+            title = os.path.basename(self.playlist[self.current_index])
+            self._cast.connect_device(device["id"], self.playlist[self.current_index], title)
+
+        btn_conn.clicked.connect(do_connect)
+        listw.itemDoubleClicked.connect(lambda _: do_connect())
+        dlg.finished.connect(lambda _: setattr(self, "_cast_dialog", None))
+        self._cast_dialog = dlg
+        dlg.show()
+
+    def _on_cast_devices(self, devices):
+        self._cast_devices = devices or []
+        if self._cast_dialog is not None:
+            self._cast_dialog._fill(self._cast_devices)
+
+    def _on_cast_result(self, result):
+        if result.get("ok"):
+            self._enter_cast_mode({"id": result["id"], "name": result["name"]})
+            return
+        if self._cast_mode:
+            self._set_cast_status("切换节目失败，电视仍在播放原节目")
+            return
+        if self._cast_dialog is not None:
+            self._cast_dialog._status.setText("连接失败，请重试或换一台设备")
+            self._cast_dialog._btn_conn.setEnabled(True)
+
+    def _on_cast_state(self, state):
+        if not self._cast_mode:
+            return
+        if state == "PLAYING":
+            self._cast_playing = True
+            self.btn_play.setText("暂停")
+            self._set_cast_status("电视正在播放")
+        elif state == "PAUSED_PLAYBACK":
+            self._cast_playing = False
+            self.btn_play.setText("继续播放")
+            self._set_cast_status("已暂停（电视端）")
+
+    def _on_cast_ended(self, reason):
+        if not self._cast_mode:
+            return
+        text = {"noplay": "电视端没能播放这个视频",
+                "lost": "与电视断开了连接"}.get(reason, "电视端已停止投屏")
+        self._exit_cast_mode(text + "，已切回电脑播放")
+
+    def _enter_cast_mode(self, device):
+        self._cast_mode = True
+        self._cast_device = device
+        self._cast_playing = False
+        if self._vlc_ok:
+            self.player.pause()          # 本地暂停，投屏期间电视播
+        self.btn_cast.setText("停止投屏")
+        self.btn_cast.setChecked(True)
+        self._cast_title = (os.path.basename(self.playlist[self.current_index])
+                            if 0 <= self.current_index < len(self.playlist) else "")
+        self.btn_play.setText("暂停")
+        self._set_cast_status("正在连接，电视即将开始播放…")
+        self.cast_label.show()
+        self._fit_cast_label()
+        if self._cast_dialog is not None:
+            self._cast_dialog.close()
+
+    def _exit_cast_mode(self, message, resume=True):
+        self._cast_mode = False
+        self._cast_device = None
+        self.btn_cast.setText("投屏")
+        self.btn_cast.setChecked(False)
+        self.cast_label.hide()
+        if self._cast_dialog is not None:
+            self._cast_dialog.close()
+        if resume and 0 <= self.current_index < len(self.playlist):
+            if message:
+                self._show_hint(message, HINT_STYLE)
+                QTimer.singleShot(2600, self._hide_hint)
+            self.load_file(self.playlist[self.current_index], auto_play=True)
+
+    def _set_cast_status(self, state_text):
+        device = self._cast_device["name"] if self._cast_device else ""
+        self.cast_label.setText(f"📺 正在投屏到：{device}\n{self._cast_title}\n{state_text}")
+
+    def stop_casting(self):
+        self._cast.control("stop")
+        self._exit_cast_mode("已停止投屏，已切回电脑播放")
 
     def _set_mute(self, muted):
         self._muted = bool(muted)
@@ -1319,6 +1516,7 @@ class PlayerWindow(QMainWindow):
         self.timer.stop()
         self._fs_bar_timer.stop()
         self._audio_timer.stop()
+        self._cast.shutdown()
         self._audio_device.close()
         self._fs_overlay.hide()
         self._fs_overlay.close()
